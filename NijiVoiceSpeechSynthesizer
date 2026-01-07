@@ -1,0 +1,122 @@
+import base64
+import io
+import logging
+import struct
+from typing import Dict
+import wave
+import numpy as np
+from litests.tts import SpeechSynthesizer
+
+logger = logging.getLogger(__name__)
+
+
+class NijivoiceSpeechSynthesizer(SpeechSynthesizer):
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        voice_actor_id: str,
+        speed: float = 1.0,
+        style_mapper: Dict[str, str] = None,
+        audio_format: str = "wav",
+        max_connections: int = 100,
+        max_keepalive_connections: int = 20,
+        timeout: float = 10.0,
+        debug: bool = False
+    ):
+        super().__init__(
+            style_mapper=style_mapper,
+            max_connections=max_connections,
+            max_keepalive_connections=max_keepalive_connections,
+            timeout=timeout,
+            debug=debug
+        )
+        self.api_key = api_key
+        self.voice_actor_id = voice_actor_id
+        self.speed = speed
+        self.audio_format = audio_format
+
+    def convert_float32bit_to_int16bit(self, input_data: bytes) -> bytes:
+        with io.BytesIO(input_data) as bio:
+            bio.seek(12)
+
+            fmt_chunk_found = False
+            data_chunk_found = False
+
+            num_channels = sample_rate = None
+            float32_data = None
+
+            while True:
+                header = bio.read(8)
+                if len(header) < 8:
+                    break
+
+                chunk_id, chunk_size = struct.unpack("<4sI", header)
+
+                # fmt chunk
+                if chunk_id == b"fmt ":
+                    fmt_data = bio.read(chunk_size)
+                    if len(fmt_data) < 16:
+                        raise ValueError("fmt chunk is too short")
+
+                    audio_fmt, num_channels, sample_rate, byte_rate, block_align, bits_per_sample = \
+                        struct.unpack("<HHIIHH", fmt_data[:16])
+
+                    if audio_fmt != 3 or bits_per_sample != 32:
+                        raise ValueError("Input bytes should be 32bit Float WAV (format: 3)")
+
+                    fmt_chunk_found = True
+
+                # data chunk
+                elif chunk_id == b"data":
+                    float32_data = bio.read(chunk_size)
+                    data_chunk_found = True
+                    break
+                else:
+                    bio.seek(chunk_size, io.SEEK_CUR)
+
+                # padding
+                if chunk_size % 2 == 1:
+                    bio.seek(1, io.SEEK_CUR)
+
+            if not (fmt_chunk_found and data_chunk_found):
+                raise ValueError("fmt or data chunk not found")
+
+            audio_data = np.frombuffer(float32_data, dtype=np.float32)
+            pcm16_data = np.clip(audio_data * 32767, -32768, 32767).astype(np.int16)
+
+            if num_channels > 1:
+                pcm16_data = pcm16_data.reshape(-1, num_channels)
+
+            output_io = io.BytesIO()
+            with wave.open(output_io, "wb") as wav_file:
+                wav_file.setnchannels(num_channels)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(sample_rate)
+                wav_file.writeframes(pcm16_data.tobytes())
+
+            return output_io.getvalue()
+
+    async def synthesize(self, text: str, style_info: dict = None, language: str = None) -> bytes:
+        if not text or not text.strip():
+            return b""
+
+        logger.info(f"Speech synthesize: {text}")
+
+        try:
+            resp = await self.http_client.post(
+                url=f"https://api.nijivoice.com/api/platform/v1/voice-actors/{self.voice_actor_id}/generate-encoded-voice",
+                headers={"x-api-key": self.api_key},
+                json={
+                    "script": text,
+                    "speed": str(self.speed),
+                    "format": self.audio_format
+                }
+            )
+            audio_bytes_32bit = base64.b64decode(resp.json()["generatedVoice"]["base64Audio"])
+            return self.convert_float32bit_to_int16bit(audio_bytes_32bit)
+
+        except Exception as ex:
+            logger.error(f"Error at Nijivoice: {ex}")
+
+        return b""

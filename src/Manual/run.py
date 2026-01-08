@@ -62,7 +62,7 @@ while True:
     print(">>", text)
     reply = llm.chat(text)
 
-    print("AI:", response)
+    print("AI:", reply)
 
     if text == "終了":
         break

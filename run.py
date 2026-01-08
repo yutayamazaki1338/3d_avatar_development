@@ -3,6 +3,17 @@ from pynput import keyboard
 import threading
 import time
 from stt_whisper import record_streaming, transcribe
+#from aiavatar import AIAvatar
+from llm_client import DifyClient
+
+
+llm = DifyClient(
+    api_key="app-KVTuQ1uSZCrUWGw680OFDf0U",
+    base_url="http://localhost/v1",
+)
+
+
+
 
 RECORD_KEY = keyboard.Key.space
 recording = False
@@ -49,6 +60,9 @@ while True:
 
     text = transcribe(wav_path)
     print(">>", text)
+    reply = llm.chat(text)
+
+    print("AI:", response)
 
     if text == "終了":
         break
@@ -87,6 +101,7 @@ DifyServiceはOpenAIのAPI仕様に準拠しているため、以下のように
 
 
 """
+#AIAvatarの関数の呼び出し
 aiavatar_app = AIAvatar(
     openai_api_key="app-KVTuQ1uSZCrUWGw680OFDf0U",          # ← DifyのApp Key
     openai_base_url="http://localhost/v1", # ← nginx経由のDify

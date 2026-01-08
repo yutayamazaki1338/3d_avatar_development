@@ -26,6 +26,7 @@ AIAvatarKit
 - AIAvatar: 0.6.5
 - PyAudio: 0.2.14
 
+
 ### run.pyの構造と役割
 
 ボタンを押してから STT (speech to text) を作動し、待機状態の AIAvatarKit にテキストを挿入し、返事を出させる。

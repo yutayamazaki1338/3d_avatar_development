@@ -5,6 +5,7 @@ import numpy as np
 import os
 from faster_whisper import WhisperModel
 
+
 _model = None
 
 def get_model():

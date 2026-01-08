@@ -2,6 +2,8 @@
 ### 3d_avatar_development
 
 研究室で開発している、3Dアバターの先生機能の開発。DifyとAIAvatarなど。
+現状では、aiavatorは使用せずに、独自でDifyをSTTとして接続し、VoiceVoxをTTSとして使用。
+のちにUnityとWebsocketで接続予定。
 
 ### 環境について
 pyenv local 3.10

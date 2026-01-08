@@ -2,19 +2,28 @@
 from pynput import keyboard
 import threading
 import time
+import numpy as np
+import io
+import soundfile as sf
+
+#オリジナル関数
 from stt_whisper import record_streaming, transcribe
-#from aiavatar import AIAvatar
 from llm_client import DifyClient
+import sounddevice as sd
+from get_voicedata import ProvaidData
 
 
+#Difyの設定
 llm = DifyClient(
     api_key="app-KVTuQ1uSZCrUWGw680OFDf0U",
     base_url="http://localhost/v1",
 )
 
+#VOICE_BOXの設定
+BASE_URL = "http://localhost:50021"
+SPEAKER_ID = 1
 
-
-
+#キーボードの設定
 RECORD_KEY = keyboard.Key.space
 recording = False
 
@@ -32,6 +41,10 @@ def on_release(key):
 
 print("Ready. Hold SPACE to speak.")
 
+
+
+
+#メイン処理について
 while True:
     recording = False
 
@@ -63,6 +76,12 @@ while True:
     reply = llm.chat(text)
 
     print("AI:", reply)
+    #音声データ化
+    data, samplerate = ProvaidData(reply)
+
+    # 再生
+    sd.play(data, samplerate)
+    sd.wait()
 
     if text == "終了":
         break

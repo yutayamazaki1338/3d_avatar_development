@@ -2,7 +2,6 @@
 import sounddevice as sd
 import soundfile as sf
 import numpy as np
-import os
 from faster_whisper import WhisperModel
 
 
@@ -40,11 +39,4 @@ def transcribe(path):
     print("モデルの読み込み完了")
     segments, _ = model.transcribe(path, language="ja")
     print("stt終了")
-    if os.path.exists(path):
-        os.remove(path)
-        print("音声ファイル削除:", path)
-
-
     return "".join(seg.text for seg in segments)
-
-    

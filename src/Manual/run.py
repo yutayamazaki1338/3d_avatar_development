@@ -1,146 +1,114 @@
-# run.py
-from pynput import keyboard
-import threading
+# server.py (run.py)
+import asyncio
+import json
+import os
+import tempfile
 import time
-import numpy as np
-import io
-import soundfile as sf
+from aiohttp import web
 
-#オリジナル関数
-from stt_whisper import record_streaming, transcribe
+# Original functions
+from stt_whisper import transcribe
 from llm_client import DifyClient
-import sounddevice as sd
-from get_voicedata import ProvaidData
 
-
-#Difyの設定
+# Dify settings (keep existing flow)
 llm = DifyClient(
-    api_key="app-KVTuQ1uSZCrUWGw680OFDf0U",
-    base_url="http://localhost/v1",
+    api_key=os.environ["DIFY_API_KEY"],
+    base_url=os.getenv("DIFY_BASE_URL", "http://localhost/v1"),
 )
 
-#VOICE_BOXの設定
-BASE_URL = "http://localhost:50021"
-SPEAKER_ID = 1
+# Server settings
+HOST = "127.0.0.1"
+PORT = 8765
 
-#キーボードの設定
-RECORD_KEY = keyboard.Key.space
-recording = False
-
-def on_press(key):         
-    global recording
-    if key == RECORD_KEY and not recording:
-        recording = True
-        print("Recording...")
-
-def on_release(key):
-    global recording
-    if key == RECORD_KEY and recording:
-        recording = False
-        print("Recording stopped.")
-
-print("Ready. Hold SPACE to speak.")
+ws_clients = set()
 
 
+async def _broadcast(payload: dict):
+    if not ws_clients:
+        return
+    message = json.dumps(payload, ensure_ascii=False)
+    dead = []
+    for ws in ws_clients:
+        try:
+            await ws.send_str(message)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        ws_clients.discard(ws)
 
 
-#メイン処理について
-while True:
-    recording = False
+async def ws_handler(request):
+    ws = web.WebSocketResponse()
+    await ws.prepare(request)
+    ws_clients.add(ws)
 
-    listener = keyboard.Listener(on_press=on_press, on_release=on_release)
-    listener.start()
+    try:
+        async for _ in ws:
+            pass
+    finally:
+        ws_clients.discard(ws)
 
-    # Spaceが押されるまで待つ
-    while not recording:
-        time.sleep(0.05)
-
-    wav_path = f"input_{int(time.time())}.wav"
-
-    # 録音を別スレッドで開始
-    record_thread = threading.Thread(
-        target=record_streaming,
-        args=(wav_path, lambda: not recording)
-    )
-    record_thread.start()
-
-    # Spaceが離されるまで待つ
-    while recording:
-        time.sleep(0.05)
-
-    record_thread.join()
-    listener.stop()
-
-    text = transcribe(wav_path)
-    print(">>", text)
-    reply = llm.chat(text)
-
-    print("AI:", reply)
-    #音声データ化
-    data, samplerate = ProvaidData(reply)
-
-    # 再生
-    sd.play(data, samplerate)
-    sd.wait()
-
-    if text == "終了":
-        break
+    return ws
 
 
+async def stt_handler(request):
+    temp_path = None
+    try:
+        reader = await request.multipart()
+        field = await reader.next()
+        if field is None or field.name != "audio":
+            return web.json_response({"error": "audio field is required"}, status=400)
+
+        filename = field.filename or f"audio_{int(time.time())}.webm"
+        _, ext = os.path.splitext(filename)
+        suffix = ext if ext else ".webm"
+
+        fd, temp_path = tempfile.mkstemp(prefix="stt_", suffix=suffix)
+        with os.fdopen(fd, "wb") as f:
+            while True:
+                chunk = await field.read_chunk()
+                if not chunk:
+                    break
+                f.write(chunk)
+
+        text = await asyncio.to_thread(transcribe, temp_path)
+        reply = await asyncio.to_thread(llm.chat, text)
+
+        await _broadcast({"type": "stt", "text": text})
+        await _broadcast({"type": "speak", "text": reply})
+
+        return web.json_response({"text": text, "reply": reply})
+    except Exception as e:
+        await _broadcast({"type": "error", "message": str(e)})
+        return web.json_response({"error": "stt_failed"}, status=500)
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
 
 
-
-  
-"""
-考えうるリッチ構成
-[Mic]
-  ↓
-AIAvatarKit
-  ├─ STT（音声→テキスト）
-  ├─ LLM（Dify/OpenAI）
-  ├─ 応答テキスト生成
-  └─ TTS（テキスト→音声）
-
-[TTS音声] ───────────┐
-                      ▼
-[Audio Analysis] → [Avatar Runtime] → [3D Model]
-                      ▲
-[emotion / action] ───┘
-
-"""
+@web.middleware
+async def cors_middleware(request, handler):
+    if request.method == "OPTIONS":
+        resp = web.Response(status=204)
+    else:
+        resp = await handler(request)
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Methods"] = "POST, GET, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "*"
+    return resp
 
 
-
-"""
-llmについては、どのようなサービスを利用するかに関わらずopnenaiのAPI仕様に準拠していれば良い。
-DifyServiceはOpenAIのAPI仕様に準拠しているため、以下のように書き込めばいい。
-"""
-
-
-
-
-"""
-#AIAvatarの関数の呼び出し
-aiavatar_app = AIAvatar(
-    openai_api_key="app-KVTuQ1uSZCrUWGw680OFDf0U",          # ← DifyのApp Key
-    openai_base_url="http://localhost/v1", # ← nginx経由のDify
-    openai_model="phi4:latest",             # ← Dify側で設定したモデル名
-    user="aiavatarkit_user",
-    debug=True
-)
+def create_app():
+    app = web.Application(middlewares=[cors_middleware])
+    app.router.add_get("/", ws_handler)
+    app.router.add_post("/stt", stt_handler)
+    app.router.add_options("/stt", lambda _: web.Response(status=204))
+    return app
 
 
-
-
-# AIAvatar
-aiavatar_app = AIAvatar(
-    llm=llm,
-    tts=tts,
-    #openai_api_key=OPENAI_API_KEY,
-    volume_db_threshold=-20,
-    debug=True
-)
-
-asyncio.run(aiavatar_app.start_listening())
-
-"""
+if __name__ == "__main__":
+    app = create_app()
+    web.run_app(app, host=HOST, port=PORT)
